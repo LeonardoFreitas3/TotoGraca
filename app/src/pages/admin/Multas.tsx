@@ -1,6 +1,6 @@
 import { Fragment, useState, type FormEvent } from 'react'
 import { addCotaToAll, addFine, deleteFine, listFines, listStaff, players, setFinePaid } from '../../store'
-import { COTA_CODE, COTA_VALUE, FINE_TABLE, fineLabel, type Fine } from '../../types'
+import { ALMOCO_CODE, COTA_CODE, COTA_VALUE, FINE_TABLE, fineLabel, type Fine } from '../../types'
 
 const Icon = ({ name }: { name: string }) => <span className="material-symbols-outlined">{name}</span>
 
@@ -29,6 +29,8 @@ export function MultasTab() {
   const [code, setCode] = useState('A')
   const [date, setDate] = useState(todayISO())
   const [msg, setMsg] = useState('')
+  const [almocoDate, setAlmocoDate] = useState(todayISO())
+  const [almoco, setAlmoco] = useState<Set<string>>(new Set())
 
   const staff = listStaff()
   const users: Person[] = [
@@ -52,11 +54,25 @@ export function MultasTab() {
     e.preventDefault()
     if (!userId || !date) return
     const who = users.find((u) => u.id === userId)?.name ?? ''
-    await addFine(userId, code, FINE_TABLE[code].value, date)
+    await addFine([userId], code, FINE_TABLE[code].value, date)
     if (date.slice(0, 7) !== month) setMonth(date.slice(0, 7))
     setUserId(''); setCode('A'); setDate(todayISO())
     setMsg(`Multa ${code} adicionada a ${who}.`)
     setTimeout(() => setMsg(''), 4000)
+  }
+
+  const almocoValue = FINE_TABLE[ALMOCO_CODE].value
+  // quem já tem o almoço lançado nesse dia não aparece selecionável (evita duplicar)
+  const almocoDone = new Set(listFines(almocoDate.slice(0, 7)).filter((f) => f.code === ALMOCO_CODE && f.date === almocoDate).map((f) => f.personId))
+  const almocoFree = users.filter((u) => !almocoDone.has(u.id))
+  const toggleAlmoco = (id: string) => setAlmoco((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n })
+
+  async function lancarAlmoco() {
+    const ids = [...almoco].filter((id) => !almocoDone.has(id))
+    if (!ids.length || !confirm(`Lançar o almoço de ${fmtDay(almocoDate)} (${eur(almocoValue)}) a ${ids.length} pessoa${ids.length > 1 ? 's' : ''}?`)) return
+    await addFine(ids, ALMOCO_CODE, almocoValue, almocoDate)
+    if (almocoDate.slice(0, 7) !== month) setMonth(almocoDate.slice(0, 7))
+    setAlmoco(new Set())
   }
 
   return (
@@ -97,6 +113,34 @@ export function MultasTab() {
         <button className="btn btn-yellow" type="submit" disabled={!userId}>Adicionar multa</button>
         {msg && <p className="center" style={{ margin: '10px 0 0', fontSize: 13, color: 'var(--green)', fontWeight: 700 }}><span className="material-symbols-outlined" style={{ fontSize: 16, verticalAlign: '-3px' }}>check_circle</span> {msg}</p>}
       </form>
+
+      <details className="card">
+        <summary className="card-title" style={{ margin: 0, cursor: 'pointer' }}>Almoço antes do jogo · {eur(almocoValue)}</summary>
+        <div className="field" style={{ marginTop: 12 }}>
+          <label>Data do almoço</label>
+          <input type="date" value={almocoDate} onChange={(e) => { setAlmocoDate(e.target.value); setAlmoco(new Set()) }} required />
+        </div>
+        <div className="spread" style={{ marginBottom: 4 }}>
+          <span className="muted" style={{ fontSize: 13 }}>{almoco.size} de {almocoFree.length} selecionados</span>
+          <span className="row" style={{ gap: 6 }}>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAlmoco(new Set(almocoFree.map((u) => u.id)))}>Todos</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setAlmoco(new Set())}>Nenhum</button>
+          </span>
+        </div>
+        {users.map((u) => {
+          const done = almocoDone.has(u.id)
+          return (
+            <label key={u.id} className="list-item row" style={{ gap: 10, padding: '8px 0', cursor: done ? 'default' : 'pointer', color: done ? 'var(--muted)' : 'inherit' }}>
+              <input type="checkbox" checked={done || almoco.has(u.id)} disabled={done} onChange={() => toggleAlmoco(u.id)} style={{ width: 20, height: 20, padding: 0 }} />
+              <span style={{ flex: 1, fontSize: 14 }}>{u.name}{u.staff ? ' (equipa técnica)' : ''}</span>
+              {done && <span className="badge badge-grey">Já lançado</span>}
+            </label>
+          )
+        })}
+        <button type="button" className="btn btn-yellow" style={{ marginTop: 12 }} disabled={!almoco.size} onClick={lancarAlmoco}>
+          Lançar almoço a {almoco.size} · {eur(almoco.size * almocoValue)}
+        </button>
+      </details>
 
       <div className="bento">
         <div className="stat"><div className="stat-label">Total do mês</div><div className="stat-value" style={{ fontSize: 24 }}>{eur(total)}</div></div>

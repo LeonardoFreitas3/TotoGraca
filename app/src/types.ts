@@ -90,6 +90,9 @@ export const PRIZE = 25 // € por chave certa
 export const CLUB_FULL_NAME = 'Associação Desportiva Águias da Graça Futebol Clube'
 export const fineLabel = (code: string) => (code === COTA_CODE ? 'Cota mensal' : code === JORNADA_CODE ? 'Cota de jornada' : FINE_TABLE[code]?.label ?? '?')
 
+// Almoço antes do jogo: lançado a vários de uma vez no separador Multas
+export const ALMOCO_CODE = 'R'
+
 // Tabela de multas do balneário (código → valor em €, descrição)
 export const FINE_TABLE: Record<string, { value: number; label: string }> = {
   A: { value: 1, label: 'Atraso ao treino' },

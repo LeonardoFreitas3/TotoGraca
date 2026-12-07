@@ -283,4 +283,4 @@ Tudo abaixo está feito, publicado e confirmado "perfeito" pelo Leonardo (últim
 | 2026-10-09 | Taça (jornada 0); usernames só primeiro nome; adeptos (registo, cota 2 €/jornada, jogo da Águias, sem Taça, 1.º pagamento aprova); separador Adeptos; `seguranca.sql`; etiqueta Adepto; grelha dos adeptos separada; J1 fecha sexta; link de instalação no login |
 | 2026-10-12 | "chave certa" → "Vencedor" nos textos; prints da app para divulgação (`app/prints/`, não versionado) |
 | 2026-10-26 | Tarefa agendada do robô para segundas 08:30; criado este CLAUDE.md com todo o contexto do projeto; instalado Vercel Web Analytics (`@vercel/analytics`), sem dados anteriores |
-| 2026-12-07 | Multas: nova opção `R` "Almoço antes do jogo" (5 €) no catálogo, para os almoços do plantel e equipa técnica antes dos jogos |
+| 2026-12-07 | Multas: nova opção `R` "Almoço antes do jogo" (5 €, `ALMOCO_CODE`) + cartão "Almoço antes do jogo" no separador Multas (data, Todos/Nenhum, marcar/desmarcar pessoa a pessoa, quem já o tem nesse dia aparece "Já lançado"); `addFine` passa a receber uma lista de pessoas |

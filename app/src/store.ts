@@ -333,8 +333,8 @@ export async function deleteStaff(id: string) {
 const fineRow = (personId: string, code: string, amount: number, date: string) =>
   ({ user_id: isStaff(personId) ? null : personId, staff_id: isStaff(personId) ? personId : null, code, amount, date })
 
-export async function addFine(personId: string, code: string, amount: number, date: string) {
-  await supabase.from('fines').insert(fineRow(personId, code, amount, date)); await loadAll()
+export async function addFine(personIds: string[], code: string, amount: number, date: string) {
+  await supabase.from('fines').insert(personIds.map((id) => fineRow(id, code, amount, date))); await loadAll()
 }
 // lança a cota do mês a plantel e equipa técnica que ainda não a têm (adeptos pagam por jornada, não entram)
 export async function addCotaToAll(month: string) {
