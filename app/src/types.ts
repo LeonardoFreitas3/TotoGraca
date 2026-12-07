@@ -109,4 +109,5 @@ export const FINE_TABLE: Record<string, { value: number; label: string }> = {
   O: { value: 5, label: 'Faltar a treino' },
   P: { value: 10, label: 'Faltar ao jogo' },
   Q: { value: 10, label: 'Falta de respeito com colega de equipa' },
+  R: { value: 5, label: 'Almoço antes do jogo' },
 }
