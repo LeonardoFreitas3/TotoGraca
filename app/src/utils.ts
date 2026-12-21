@@ -36,5 +36,23 @@ export function countdownText(iso: string): string {
   return `Fecha em ${m}m`
 }
 
+// O servidor corta cada resposta (max-rows do PostgREST, 1000 por omissão): pede página a página até ter tudo.
+// `page(from, to)` devolve as linhas desse intervalo e, pelo menos na primeira página, o total (`count`).
+export async function allRows<T>(
+  page: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: unknown; count?: number | null }>,
+  size = 1000,
+): Promise<T[]> {
+  const rows: T[] = []
+  let total = Infinity
+  while (rows.length < total) {
+    const { data, error, count } = await page(rows.length, rows.length + size - 1)
+    if (error || !data) throw error ?? new Error('Resposta sem dados')
+    if (count != null) total = count
+    rows.push(...data)
+    if (!data.length) break // a tabela encolheu a meio: não esperar por linhas que já não existem
+  }
+  return rows
+}
+
 // ponytail: jornada 0 = Taça; se vierem mais eliminatórias a meio da época, passar a coluna `name` + ordenar por deadline
 export const jornadaLabel = (j: { number: number }) => (j.number === 0 ? 'Taça' : `Jornada ${j.number}`)

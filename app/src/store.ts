@@ -16,6 +16,7 @@ import {
   type Team,
   type User,
 } from './types'
+import { allRows } from './utils'
 
 // ============================================================
 //  Camada de dados ligada ao Supabase, com uma cache local
@@ -52,30 +53,101 @@ export function useDB(): Cache {
 }
 
 // ---------- carregar dados ----------
-async function loadAll() {
-  const [profiles, teams, jornadas, matches, tips, fines, staff, contacts] = await Promise.all([
-    supabase.from('profiles').select('*'),
-    supabase.from('teams').select('*'),
-    supabase.from('jornadas').select('*'),
-    supabase.from('matches').select('*').order('created_at').order('id'), // ordem fixa: "Jogo 1..N" não pode mudar após edições (importação dá o mesmo created_at)
-    supabase.from('tips').select('*'),
-    supabase.from('fines').select('*'), // RLS: admin recebe tudo, jogador só as suas
-    supabase.from('staff').select('*'), // RLS: só admin
-    supabase.rpc('adepto_contacts'), // emails: só admin recebe
-  ])
+// Todas as linhas de uma tabela (o servidor só dá 1000 de cada vez), por ordem estável: acaba sempre no id,
+// para as páginas não se sobreporem. O total só é pedido na primeira página.
+// ponytail: lê tudo, de todas as épocas, a cada atualização (palpites: ~100 linhas por jornada). Quando pesar,
+// filtrar por época no servidor ou passar o cálculo dos vencedores para uma função SQL.
+const table = (name: string, ...order: string[]) =>
+  allRows<any>((from, to) =>
+    [...order, 'id'].reduce((q, col) => q.order(col), supabase.from(name).select('*', from ? undefined : { count: 'exact' })).range(from, to))
 
-  const email = new Map<string, string>((contacts.data ?? []).map((c: { id: string; email: string }) => [c.id, c.email]))
-  cache.users = (profiles.data ?? []).map((p): User => ({ id: p.id, name: p.name, role: p.role, status: p.status, email: email.get(p.id) }))
-  cache.teams = (teams.data ?? []).map((t): Team => ({ id: t.id, name: t.name, season: t.season }))
-  cache.jornadas = (jornadas.data ?? []).map((j): Jornada => ({ id: j.id, number: j.number, season: j.season, deadline: j.deadline }))
-  cache.matches = (matches.data ?? []).map((m): Match => ({
-    id: m.id, jornadaId: m.jornada_id, homeTeamId: m.home_team_id, awayTeamId: m.away_team_id,
-    homeScore: m.home_score, awayScore: m.away_score, postponed: m.postponed ?? false,
-  }))
-  cache.tips = (tips.data ?? []).map((t) => ({ id: t.id, userId: t.user_id, matchId: t.match_id, pick: t.pick as Pick }))
-  cache.fines = (fines.data ?? []).map((f): Fine => ({ id: f.id, personId: f.user_id ?? f.staff_id, staff: !f.user_id, code: f.code, amount: Number(f.amount), date: f.date, paid: f.paid, jornadaId: f.jornada_id ?? undefined }))
-  cache.staff = (staff.data ?? []).map((s): Staff => ({ id: s.id, name: s.name })).sort((a, b) => a.name.localeCompare(b.name))
-  emit()
+// Lê tudo do servidor. Só mexe na cache se a leitura correr bem do princípio ao fim: uma falha de rede
+// não pode esvaziar o ecrã nem fazer parecer que os palpites desapareceram.
+async function fetchAll(): Promise<boolean> {
+  const me = cache.meId
+  try {
+    // sem sessão utilizável (ex.: a renovação falhou por falta de rede) o servidor responderia com tabelas vazias
+    const { data } = await supabase.auth.getSession()
+    if (!me || data.session?.user.id !== me) return false
+    const [profiles, teams, jornadas, matches, tips, fines] = await Promise.all([
+      table('profiles'),
+      table('teams'),
+      table('jornadas'),
+      table('matches', 'created_at'), // ordem fixa: "Jogo 1..N" não pode mudar após edições (importação dá o mesmo created_at)
+      table('tips'),
+      table('fines', 'created_at'), // RLS: admin recebe tudo, jogador só as suas. Por ordem de criação: as do mesmo dia não trocam de sítio
+    ])
+    const eu = profiles.find((p) => p.id === me)
+    if (!eu) {
+      // Com sessão válida vê-se sempre o próprio perfil. Se não veio mas vieram equipas, a conta foi apagada: sair.
+      // Se veio tudo vazio, o pedido seguiu sem sessão (o servidor não mostra nada a anónimos): fica para a próxima leitura.
+      if (teams.length && me === cache.meId) await supabase.auth.signOut()
+      return false
+    }
+    // equipa técnica e emails dos adeptos: o servidor só os dá ao admin, por isso só o admin os pede
+    const [staff, contacts]: [any[], { id: string; email: string }[]] = eu.role !== 'admin' ? [[], []] : await Promise.all([
+      table('staff'),
+      supabase.rpc('adepto_contacts').then((r) => { if (r.error) throw r.error; return r.data as { id: string; email: string }[] }),
+    ])
+    // saiu ou trocou de conta enquanto lia; ou houve uma escrita a meio, e estes dados podem ser de antes dela
+    // (mostrá-los faria o ecrã andar para trás por um instante): a leitura repete-se a seguir
+    if (me !== cache.meId || repeat) return false
+
+    const email = new Map(contacts.map((c) => [c.id, c.email]))
+    cache.users = profiles.map((p): User => ({ id: p.id, name: p.name, role: p.role, status: p.status, email: email.get(p.id) }))
+    cache.teams = teams.map((t): Team => ({ id: t.id, name: t.name, season: t.season }))
+    cache.jornadas = jornadas.map((j): Jornada => ({ id: j.id, number: j.number, season: j.season, deadline: j.deadline }))
+    cache.matches = matches.map((m): Match => ({
+      id: m.id, jornadaId: m.jornada_id, homeTeamId: m.home_team_id, awayTeamId: m.away_team_id,
+      homeScore: m.home_score, awayScore: m.away_score, postponed: m.postponed ?? false,
+    }))
+    cache.tips = tips.map((t) => ({ id: t.id, userId: t.user_id, matchId: t.match_id, pick: t.pick as Pick }))
+    cache.fines = fines.map((f): Fine => ({ id: f.id, personId: f.user_id ?? f.staff_id, staff: !f.user_id, code: f.code, amount: Number(f.amount), date: f.date, paid: f.paid, jornadaId: f.jornada_id ?? undefined }))
+    cache.staff = staff.map((s): Staff => ({ id: s.id, name: s.name })).sort((a, b) => a.name.localeCompare(b.name))
+    emit()
+    return true
+  } catch (e) {
+    console.error('Leitura dos dados falhou:', e)
+    return false
+  }
+}
+
+// Uma leitura de cada vez. Quem pedir a meio junta-se à que está a decorrer; depois de uma escrita (`fresh`)
+// a que já ia a caminho pode ter saído do servidor antes da escrita, por isso não é usada e a leitura repete-se.
+let loading: Promise<boolean> | null = null
+let repeat = false
+function loadAll(fresh = false): Promise<boolean> {
+  if (loading) { repeat ||= fresh; return loading }
+  loading = (async () => {
+    try {
+      let ok: boolean
+      do { repeat = false; ok = await fetchAll() } while (repeat)
+      return ok
+    } finally { loading = null }
+  })()
+  return loading
+}
+
+// erro do servidor em palavras de gente (sem rede o supabase-js devolve "TypeError: Failed to fetch")
+const motivo = (e: { message: string }) => (/fetch|network|load failed/i.test(e.message) ? 'sem ligação à internet' : e.message)
+
+// As escritas do admin passam por aqui (menos o resultado de um jogo, ver `setMatchScore`): se falhar (rede,
+// permissões) avisa em vez de falhar calado, e volta a ler os dados para o ecrã mostrar o que ficou mesmo guardado.
+async function write<T extends { error: { message: string } | null }>(q: PromiseLike<T>): Promise<T> {
+  const r = await q
+  if (r.error) alert('Não gravou: ' + motivo(r.error))
+  // gravou mas a releitura falhou: o ecrã ficou como estava, e repetir a operação lançava tudo em duplicado
+  if (!(await loadAll(true)) && !r.error) alert('Ficou gravado, mas o ecrã não atualizou (ligação fraca). Não repitas: fecha e volta a abrir a app.')
+  return r
+}
+
+// Palpites e resultados seguem para o servidor um de cada vez, pela ordem em que foram feitos: dois toques
+// seguidos no mesmo jogo não se podem cruzar pelo caminho, vale sempre o último.
+let fila: Promise<unknown> = Promise.resolve()
+function emOrdem<T>(send: () => PromiseLike<T>): Promise<T> {
+  const r = fila.then(send, send)
+  fila = r
+  return r
 }
 
 // ---------- arranque / sessão ----------
@@ -84,7 +156,8 @@ async function bootstrap() {
   if (data.session) {
     cache.meId = data.session.user.id
     cache.meEmail = data.session.user.email ?? null
-    await loadAll()
+    // sem rede ao abrir: fica em "A ligar…" e volta a tentar, em vez de mandar para o login quem tem sessão
+    while (cache.meId && !(await loadAll())) await new Promise((r) => setTimeout(r, 3000))
   }
   cache.ready = true
   emit()
@@ -106,6 +179,7 @@ supabase.auth.onAuthStateChange((_event, session) => {
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && cache.meId) loadAll()
 })
+window.addEventListener('online', () => { if (cache.meId) loadAll() }) // a rede voltou: o ecrã pode estar desatualizado
 setInterval(() => { if (cache.meId && document.visibilityState === 'visible') loadAll() }, 5 * 60_000)
 export const refresh = () => loadAll()
 setInterval(emit, 60_000) // re-render: contagem decrescente e fecho às 09:00 sem recarregar
@@ -136,9 +210,9 @@ export async function login(usernameOrEmail: string, password: string, captchaTo
   cache.meEmail = data.session.user.email ?? null
   await loadAll()
   const me = currentUser()
-  if (!me) {
+  if (!me) { // a leitura falhou (rede) ou a conta não tem perfil
     await supabase.auth.signOut(); cache.meId = null; emit()
-    return { ok: false, error: 'Conta sem perfil. Fala com o admin.' }
+    return { ok: false, error: 'Não foi possível abrir a tua conta. Tenta outra vez; se continuar, fala com o admin.' }
   }
   // pendente entra (vê a jornada desfocada e trata do perfil); só rejeitado fica de fora
   if (me.status === 'rejected') {
@@ -183,8 +257,8 @@ export async function updateMyName(name: string): Promise<{ ok: boolean; error?:
   if (!name.trim()) return { ok: false, error: 'O nome não pode ficar vazio.' }
   if (!cache.meId) return { ok: false, error: 'Sessão inválida.' }
   const { error } = await supabase.from('profiles').update({ name: name.trim() }).eq('id', cache.meId)
-  if (error) return { ok: false, error: error.message }
-  await loadAll()
+  if (error) return { ok: false, error: 'Não gravou: ' + motivo(error) }
+  await loadAll(true)
   return { ok: true }
 }
 
@@ -208,14 +282,12 @@ export const allAdeptos = () => cache.users.filter((u) => u.role === 'adepto' &&
 export const everPaid = (userId: string) => cache.fines.some((f) => f.personId === userId && f.code === JORNADA_CODE && f.paid)
 export const pendingUsers = () => cache.users.filter((u) => u.status === 'pending')
 export async function approveUser(id: string) {
-  await supabase.from('profiles').update({ status: 'approved' }).eq('id', id); await loadAll()
+  await write(supabase.from('profiles').update({ status: 'approved' }).eq('id', id))
 }
 
 // apaga o login e tudo o que depende dele (perfil, palpites, cotas) — função delete_user em seguranca.sql
 export async function deleteUser(id: string) {
-  const { error } = await supabase.rpc('delete_user', { uid: id })
-  if (error) alert('Não apagou: ' + error.message)
-  await loadAll()
+  await write(supabase.rpc('delete_user', { uid: id }))
 }
 
 // ---------- equipas ----------
@@ -225,10 +297,10 @@ export const teamName = (id: string) => cache.teams.find((t) => t.id === id)?.na
 
 export async function addTeam(name: string, season = CURRENT_SEASON) {
   if (!name.trim()) return
-  await supabase.from('teams').insert({ name: name.trim(), season }); await loadAll()
+  await write(supabase.from('teams').insert({ name: name.trim(), season }))
 }
 export async function deleteTeam(id: string) {
-  await supabase.from('teams').delete().eq('id', id); await loadAll()
+  await write(supabase.from('teams').delete().eq('id', id))
 }
 
 // ---------- jornadas ----------
@@ -252,33 +324,37 @@ export function nextJornadaNumber(season = CURRENT_SEASON): number {
 }
 
 export async function addJornada(number: number, deadline: string, season = CURRENT_SEASON): Promise<Jornada | null> {
-  const { data } = await supabase.from('jornadas').insert({ number, deadline, season }).select().single()
-  await loadAll()
+  const { data } = await write(supabase.from('jornadas').insert({ number, deadline, season }).select().single())
   if (!data) return null
   return { id: data.id, number: data.number, season: data.season, deadline: data.deadline }
 }
 export async function updateJornadaDeadline(id: string, deadline: string) {
-  await supabase.from('jornadas').update({ deadline }).eq('id', id); await loadAll()
+  await write(supabase.from('jornadas').update({ deadline }).eq('id', id))
 }
 export async function deleteJornada(id: string) {
-  await supabase.from('jornadas').delete().eq('id', id); await loadAll()
+  await write(supabase.from('jornadas').delete().eq('id', id))
 }
 
 // ---------- jogos ----------
 export const listMatches = (jornadaId: string) => cache.matches.filter((m) => m.jornadaId === jornadaId)
 
 export async function addMatch(jornadaId: string, homeTeamId: string, awayTeamId: string) {
-  await supabase.from('matches').insert({ jornada_id: jornadaId, home_team_id: homeTeamId, away_team_id: awayTeamId })
-  await loadAll()
+  await write(supabase.from('matches').insert({ jornada_id: jornadaId, home_team_id: homeTeamId, away_team_id: awayTeamId }))
 }
 export async function deleteMatch(id: string) {
-  await supabase.from('matches').delete().eq('id', id); await loadAll()
+  await write(supabase.from('matches').delete().eq('id', id))
 }
-export async function setMatchScore(id: string, home: number | null, away: number | null) {
-  await supabase.from('matches').update({ home_score: home, away_score: away }).eq('id', id); await loadAll()
+// Chamado ao sair do campo do resultado, por isso devolve o motivo da falha em vez de avisar com um alert:
+// o alert tira o foco ao campo onde o admin já está, o que dispararia outra gravação e outro aviso, em cadeia.
+export async function setMatchScore(id: string, home: number | null, away: number | null): Promise<string | null> {
+  const { error } = await emOrdem(() => supabase.from('matches').update({ home_score: home, away_score: away }).eq('id', id))
+  const lido = loadAll(true)
+  if (error) return motivo(error) // já, sem esperar pela leitura: sem rede ela leva uns segundos a desistir
+  await lido
+  return null
 }
 export async function setMatchPostponed(id: string, postponed: boolean) {
-  await supabase.from('matches').update({ postponed }).eq('id', id); await loadAll()
+  await write(supabase.from('matches').update({ postponed }).eq('id', id))
 }
 // jogos que contam para a jornada (sem os adiados)
 export const scoredMatches = (jornadaId: string) => listMatches(jornadaId).filter((m) => !m.postponed)
@@ -297,12 +373,13 @@ export const getTip = (userId: string, matchId: string) =>
   cache.tips.find((t) => t.userId === userId && t.matchId === matchId) ?? null
 
 export async function setTip(userId: string, matchId: string, pick: Pick): Promise<{ ok: boolean; error?: string }> {
-  const { error } = await supabase.from('tips').upsert(
-    { user_id: userId, match_id: matchId, pick },
-    { onConflict: 'user_id,match_id' },
-  )
-  if (error) return { ok: false, error: 'As apostas desta jornada já estão fechadas.' }
-  await loadAll()
+  const { error } = await emOrdem(() => supabase.from('tips').upsert({ user_id: userId, match_id: matchId, pick }, { onConflict: 'user_id,match_id' }))
+  loadAll(true) // em segundo plano: a resposta do servidor já se sabe, e sem rede a leitura leva uns segundos a desistir
+  // 42501 = recusado pelas regras do servidor (can_bet): a jornada fechou ou ainda não abriu
+  if (error) return { ok: false, error: error.code === '42501' ? 'As apostas desta jornada já estão fechadas.' : 'O palpite não ficou guardado. Verifica a ligação à internet e toca outra vez.' }
+  // está no servidor: entra já na cache, sem depender da leitura (que pode demorar ou falhar)
+  cache.tips = [...cache.tips.filter((t) => t.userId !== userId || t.matchId !== matchId), { id: '', userId, matchId, pick }]
+  emit()
   return { ok: true }
 }
 
@@ -324,24 +401,24 @@ export const listStaff = () => cache.staff
 export const isStaff = (personId: string) => cache.staff.some((s) => s.id === personId)
 export async function addStaff(name: string) {
   if (!name.trim()) return
-  await supabase.from('staff').insert({ name: name.trim() }); await loadAll()
+  await write(supabase.from('staff').insert({ name: name.trim() }))
 }
 export async function deleteStaff(id: string) {
-  await supabase.from('staff').delete().eq('id', id); await loadAll()
+  await write(supabase.from('staff').delete().eq('id', id))
 }
 
 const fineRow = (personId: string, code: string, amount: number, date: string) =>
   ({ user_id: isStaff(personId) ? null : personId, staff_id: isStaff(personId) ? personId : null, code, amount, date })
 
-export async function addFine(personIds: string[], code: string, amount: number, date: string) {
-  await supabase.from('fines').insert(personIds.map((id) => fineRow(id, code, amount, date))); await loadAll()
+export async function addFine(personIds: string[], code: string, amount: number, date: string): Promise<boolean> {
+  return !(await write(supabase.from('fines').insert(personIds.map((id) => fineRow(id, code, amount, date))))).error
 }
 // lança a cota do mês a plantel e equipa técnica que ainda não a têm (adeptos pagam por jornada, não entram)
 export async function addCotaToAll(month: string) {
   const have = new Set(listFines(month).filter((f) => f.code === COTA_CODE).map((f) => f.personId))
   const people = [...players().map((u) => ({ id: u.id, staff: false })), ...cache.staff.map((s) => ({ id: s.id, staff: true }))]
   const rows = people.filter((p) => !have.has(p.id)).map((p) => fineRow(p.id, COTA_CODE, COTA_VALUE, `${month}-01`))
-  if (rows.length) { await supabase.from('fines').insert(rows); await loadAll() }
+  if (rows.length) await write(supabase.from('fines').insert(rows))
 }
 // adepto tem a cota desta jornada paga? Espelha can_bet() no servidor.
 export const cotaPaid = (userId: string, j: Jornada) => cache.fines.some((f) => f.personId === userId && f.jornadaId === j.id && f.paid)
@@ -350,19 +427,19 @@ export async function setAdeptoPaid(userId: string, jornadaId: string, paid: boo
   const { error } = paid
     ? await supabase.from('fines').insert({ ...fineRow(userId, JORNADA_CODE, ADEPTO_COTA, new Date().toISOString().slice(0, 10)), paid: true, jornada_id: jornadaId })
     : await supabase.from('fines').delete().eq('user_id', userId).eq('jornada_id', jornadaId)
-  if (error) alert('Não gravou: ' + error.message)
+  if (error) alert('Não gravou: ' + motivo(error))
   if (paid && !error) await supabase.from('profiles').update({ status: 'approved' }).eq('id', userId).eq('status', 'pending') // 1.º pagamento aprova a conta
-  await loadAll()
+  await loadAll(true)
 }
 // por pagar (todos os meses), mais antigas primeiro
 export const unpaidFines = (personId: string) =>
   cache.fines.filter((f) => f.personId === personId && !f.paid).sort((a, b) => a.date.localeCompare(b.date))
 export const owedByUser = (userId: string) => unpaidFines(userId).reduce((t, f) => t + f.amount, 0)
 export async function setFinePaid(id: string, paid: boolean) {
-  await supabase.from('fines').update({ paid }).eq('id', id); await loadAll()
+  await write(supabase.from('fines').update({ paid }).eq('id', id))
 }
 export async function deleteFine(id: string) {
-  await supabase.from('fines').delete().eq('id', id); await loadAll()
+  await write(supabase.from('fines').delete().eq('id', id))
 }
 
 // ---------- lógica ----------

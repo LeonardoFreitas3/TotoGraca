@@ -54,7 +54,7 @@ export function MultasTab() {
     e.preventDefault()
     if (!userId || !date) return
     const who = users.find((u) => u.id === userId)?.name ?? ''
-    await addFine([userId], code, FINE_TABLE[code].value, date)
+    if (!(await addFine([userId], code, FINE_TABLE[code].value, date))) return // não gravou: o aviso já apareceu, o formulário fica como estava
     if (date.slice(0, 7) !== month) setMonth(date.slice(0, 7))
     setUserId(''); setCode('A'); setDate(todayISO())
     setMsg(`Multa ${code} adicionada a ${who}.`)
@@ -70,7 +70,7 @@ export function MultasTab() {
   async function lancarAlmoco() {
     const ids = [...almoco].filter((id) => !almocoDone.has(id))
     if (!ids.length || !confirm(`Lançar o almoço de ${fmtDay(almocoDate)} (${eur(almocoValue)}) a ${ids.length} pessoa${ids.length > 1 ? 's' : ''}?`)) return
-    await addFine(ids, ALMOCO_CODE, almocoValue, almocoDate)
+    if (!(await addFine(ids, ALMOCO_CODE, almocoValue, almocoDate))) return
     if (almocoDate.slice(0, 7) !== month) setMonth(almocoDate.slice(0, 7))
     setAlmoco(new Set())
   }

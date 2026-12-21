@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   addMatch,
@@ -26,9 +26,14 @@ const parse = (v: string) => (v.trim() === '' ? null : Math.max(0, Math.floor(Nu
 function ScoreRow({ m }: { m: Match }) {
   const [h, setH] = useState(m.homeScore?.toString() ?? '')
   const [a, setA] = useState(m.awayScore?.toString() ?? '')
-  const save = () => {
+  const [erro, setErro] = useState<string | null>(null)
+  const gravacao = useRef(0) // n.º da última gravação: só conta a resposta dessa
+  const save = async () => {
     const nh = parse(h), na = parse(a)
-    if (nh !== m.homeScore || na !== m.awayScore) setMatchScore(m.id, nh, na)
+    if (nh === m.homeScore && na === m.awayScore) return setErro(null) // já está gravado assim
+    const n = ++gravacao.current
+    const e = await setMatchScore(m.id, nh, na)
+    if (n === gravacao.current) setErro(e)
   }
   const done = matchDone(m)
 
@@ -46,6 +51,11 @@ function ScoreRow({ m }: { m: Match }) {
         </>
       )}
       <span className="admin-team">{teamName(m.awayTeamId)}</span>
+      {erro && !m.postponed && (
+        <p className="error" role="alert" style={{ gridColumn: '1 / -1', margin: 0, textAlign: 'center' }}>
+          Não gravou: {erro}. Para repetir, toca num dos campos e sai outra vez.
+        </p>
+      )}
       <button type="button" className={`link-btn admin-postpone${m.postponed ? ' on' : ''}`} onClick={() => setMatchPostponed(m.id, !m.postponed)}>
         {m.postponed ? 'Afinal joga-se: voltar a contar' : 'Jogo adiado, não conta'}
       </button>

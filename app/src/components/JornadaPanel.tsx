@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { PickReview, PickSelector } from './Picks'
 import { PicksGrid } from './PicksGrid'
@@ -60,6 +60,19 @@ export function JornadaPanel({ jornada }: { jornada: Jornada }) {
     const t = setInterval(refresh, 15_000)
     return () => clearInterval(t)
   }, [semCota, pending])
+  // escolha a caminho do servidor: aparece logo no botão e sai daqui quando o servidor responde
+  const [saving, setSaving] = useState<Record<string, Pick>>({})
+  const [failed, setFailed] = useState<{ matchId: string; text: string } | null>(null)
+  const toques = useRef<Record<string, number>>({}) // n.º do último toque em cada jogo
+  async function choose(matchId: string, p: Pick) {
+    const n = (toques.current[matchId] = (toques.current[matchId] ?? 0) + 1)
+    setFailed(null)
+    setSaving((s) => ({ ...s, [matchId]: p }))
+    const r = await setTip(me.id, matchId, p)
+    if (toques.current[matchId] !== n) return // entretanto houve outro toque neste jogo: conta a resposta desse
+    setSaving((s) => { const rest = { ...s }; delete rest[matchId]; return rest })
+    if (!r.ok) setFailed({ matchId, text: r.error ?? 'O palpite não ficou guardado.' })
+  }
   const finished = jornadaFinished(jornada.id)
   const tips = userTipsForJornada(me.id, jornada.id)
   const score = userScore(me.id, jornada.id)
@@ -170,17 +183,20 @@ export function JornadaPanel({ jornada }: { jornada: Jornada }) {
               </div>
             )}
             {m.postponed ? null : !isAdmin && bettable ? (
-              <PickSelector homeName={home} awayName={away} value={pick} onChange={(p) => setTip(me.id, m.id, p)} />
+              <PickSelector homeName={home} awayName={away} value={saving[m.id] ?? pick} onChange={(p) => choose(m.id, p)} />
             ) : (
               <PickReview homeName={home} awayName={away} value={pick} result={res} />
             )}
+            {failed?.matchId === m.id && <div className="error" role="alert" style={{ marginBottom: 0 }}>{failed.text}</div>}
           </div>
         )
       })}
 
       {!isAdmin && bettable && (
-        <p className="center muted" style={{ fontSize: 13, marginTop: 16 }}>
-          Os palpites são guardados automaticamente. Podes alterar até ao fecho.
+        <p className="center muted" style={{ fontSize: 13, marginTop: 16 }} aria-live="polite">
+          {Object.keys(saving).length > 0
+            ? 'A guardar…'
+            : <><strong>{score.answered} de {score.total} palpites guardados.</strong> Podes alterar até ao fecho.</>}
         </p>
       )}
 
